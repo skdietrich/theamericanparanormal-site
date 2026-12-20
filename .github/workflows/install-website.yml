@@ -1,0 +1,82 @@
+name: Install Author Website
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open repository
+        uses: actions/checkout@v4
+
+      - name: Download and verify website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          ASSET=$(gh api \
+            "repos/$GITHUB_REPOSITORY/releases" \
+            --paginate \
+            --jq '.[] | select(.draft) | .assets[] | select(.size == 45099149) | .id')
+
+          [[ "$ASSET" =~ ^[0-9]+$ ]]
+
+          gh api \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" \
+            -H "Accept: application/octet-stream" \
+            > "$RUNNER_TEMP/site.zip"
+
+          echo "50c858a2f4c26ece90c8087fbf2fca88973f55adbb4303e0a23c3dfb0f8158c8  $RUNNER_TEMP/site.zip" \
+            | sha256sum -c -
+
+      - name: Prepare website
+        run: |
+          set -euo pipefail
+          SITE="$RUNNER_TEMP/website"
+
+          unzip -q "$RUNNER_TEMP/site.zip" -d "$SITE"
+
+          test -f "$SITE/index.html"
+          test -d "$SITE/books"
+          test -f CNAME
+
+          cp CNAME "$SITE/CNAME"
+          touch "$SITE/.nojekyll"
+
+          DOMAIN=$(tr -d '[:space:]' < CNAME)
+          [[ "$DOMAIN" =~ ^(www\.)?theamericanparanormal\.com$ ]]
+
+          find "$SITE" -type f \
+            \( -name "*.html" -o -name "*.xml" \
+            -o -name "*.js" -o -name "*.css" \) \
+            -exec sed -i \
+            "s|https://dietrich-kolokouris-war-books.stephendk.chatgpt.site|https://$DOMAIN|g" {} +
+
+          rm -f "$SITE/START-HERE.txt"
+
+      - name: Create separate website branch
+        run: |
+          set -euo pipefail
+          SITE="$RUNNER_TEMP/website"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          export GIT_INDEX_FILE="$RUNNER_TEMP/site-index"
+
+          git read-tree --empty
+          git --work-tree="$SITE" add -f --all
+
+          TREE=$(git write-tree)
+          COMMIT=$(git commit-tree "$TREE" \
+            -m "Install responsive author website v4")
+
+          git push origin \
+            "$COMMIT:refs/heads/author-site-v4"
+
+          echo "Website installation complete."
